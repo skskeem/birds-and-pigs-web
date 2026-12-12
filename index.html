@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0b1220">
+  <title>Birds &amp; Pigs</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='26' fill='%23e0352f'/%3E%3Ccircle cx='24' cy='28' r='7' fill='white'/%3E%3Ccircle cx='40' cy='28' r='7' fill='white'/%3E%3Ccircle cx='25' cy='29' r='3' fill='%23111'/%3E%3Ccircle cx='39' cy='29' r='3' fill='%23111'/%3E%3Cpath d='M26 40 L38 40 L32 50 Z' fill='%23ffa41b'/%3E%3C/svg%3E">
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #0b1220;
+      /* Phones: no pull-to-refresh, text selection, long-press menus, double-tap zoom or tap flash. */
+      overscroll-behavior: none;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* Bevy sizes its canvas to this container (fit_canvas_to_parent). Leave room for notches. */
+    #game {
+      position: fixed;
+      inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    #bevy {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      /* Without this the browser steals finger drags for scrolling and cancels them. */
+      touch-action: none;
+    }
+    /* Fullscreen toggle, for touch screens only (and only where the browser allows it). */
+    #fs {
+      display: none;
+      position: fixed;
+      left: max(10px, env(safe-area-inset-left));
+      bottom: max(10px, env(safe-area-inset-bottom));
+      z-index: 5;
+      width: 44px;
+      height: 44px;
+      border: 0;
+      border-radius: 12px;
+      background: rgba(11, 18, 32, 0.55);
+      color: #fff7e6;
+      font-size: 22px;
+      line-height: 44px;
+      padding: 0;
+    }
+    @media (pointer: coarse) {
+      #fs.available { display: block; }
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      background: linear-gradient(#5aa0e6, #2b5d9c 60%, #18304f);
+      color: #fff7e6;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      transition: opacity 0.6s ease;
+      z-index: 10;
+    }
+    #loading.done {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #loading h1 {
+      margin: 0;
+      font-size: clamp(48px, 9vw, 110px);
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      color: #ffcc33;
+      text-shadow: 0 6px 0 rgba(30, 18, 10, 0.75);
+    }
+    #loading h1 span {
+      color: #8ce65a;
+    }
+    #loading p {
+      margin: 0;
+      font-size: 18px;
+      opacity: 0.85;
+    }
+    /* Download progress. Until the size is known (or if it never is) a stripe sweeps across. */
+    .bar {
+      position: relative;
+      width: min(360px, 72vw);
+      height: 14px;
+      border-radius: 7px;
+      overflow: hidden;
+      background: rgba(11, 18, 32, 0.45);
+      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.18);
+    }
+    .bar .fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 30%;
+      border-radius: 7px;
+      background: linear-gradient(#ffd95a, #f2a91c);
+      animation: sweep 1.3s ease-in-out infinite;
+    }
+    .bar.known .fill {
+      animation: none;
+      width: 0;
+      transition: width 0.25s linear;
+    }
+    @keyframes sweep {
+      from { left: -30%; }
+      to { left: 100%; }
+    }
+    #status {
+      font-variant-numeric: tabular-nums;
+    }
+    #error {
+      display: none;
+      max-width: 520px;
+      text-align: center;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div id="game"><canvas id="bevy" tabindex="0"></canvas></div>
+
+  <button id="fs" aria-label="Full screen">&#x26F6;</button>
+
+  <div id="loading">
+    <h1>BIRDS <span>&amp; PIGS</span></h1>
+    <div class="bar" id="bar"><div class="fill" id="fill"></div></div>
+    <p id="status">Loading the game&hellip;</p>
+    <p id="error">This browser could not start the game. Try a recent version of Chrome, Edge,
+      Firefox or Safari with WebGL2 enabled.</p>
+  </div>
+
+  <script>
+    // Cap the pixel ratio the game sees. The game draws one pixel per device pixel, so a 3x phone
+    // would draw nine times the pixels of a 1x screen; capping it makes the browser stretch a
+    // smaller canvas instead, which weak GPUs need. (The game reads this once, at start. Add
+    // ?dpr=1 to the address to force a value.)
+    (function () {
+      const real = window.devicePixelRatio || 1;
+      const touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      const asked = parseFloat(new URLSearchParams(location.search).get("dpr"));
+      const dpr = asked > 0 ? asked : Math.min(real, touch ? 1.5 : 2);
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => dpr });
+    })();
+  </script>
+
+  <script>
+    // Browsers start audio suspended until the page gets a click or key press. The game creates
+    // its audio context while loading, so keep track of every one created and resume them all on
+    // the first interaction.
+    (function () {
+      const contexts = [];
+      const Original = window.AudioContext || window.webkitAudioContext;
+      if (!Original) return;
+      const Tracked = new Proxy(Original, {
+        construct(target, args) {
+          const ctx = new target(...args);
+          contexts.push(ctx);
+          return ctx;
+        },
+      });
+      window.AudioContext = Tracked;
+      window.webkitAudioContext = Tracked;
+      const resume = () => {
+        for (const ctx of contexts) {
+          if (ctx.state === "suspended") ctx.resume();
+        }
+      };
+      for (const name of ["pointerdown", "pointerup", "click", "keydown", "touchend"]) {
+        document.addEventListener(name, resume, { capture: true });
+      }
+    })();
+  </script>
+
+  <script>
+    // Full screen (where the browser has it: Android, tablets, desktops; not iPhone).
+    (function () {
+      const btn = document.getElementById("fs");
+      const root = document.documentElement;
+      if (!btn || !root.requestFullscreen) return;
+      btn.classList.add("available");
+      btn.addEventListener("click", async () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen();
+          return;
+        }
+        try {
+          await root.requestFullscreen({ navigationUI: "hide" });
+        } catch (e) { /* refused: fine */ }
+      });
+    })();
+  </script>
+
+  <script type="module">
+    import init from "./pkg/birds_and_pigs.js";
+
+    const loading = document.getElementById("loading");
+    const canvas = document.getElementById("bevy");
+    const bar = document.getElementById("bar");
+    const fill = document.getElementById("fill");
+    const status = document.getElementById("status");
+
+    // Downloads the game with a progress bar. The game is one WebAssembly file, compiled as it
+    // arrives. GitHub Pages sends it gzipped, so the transfer size can't measure progress; the
+    // build writes the unpacked size to pkg/wasm_size.txt instead. Without it, the stripe sweeps.
+    async function download(url) {
+      const [response, size] = await Promise.all([
+        fetch(url),
+        fetch(new URL("./pkg/wasm_size.txt", import.meta.url))
+          .then((r) => (r.ok ? r.text() : ""))
+          .catch(() => ""),
+      ]);
+      const plain = !response.headers.get("content-encoding");
+      const total = parseInt(size, 10) || (plain && parseInt(response.headers.get("content-length"), 10)) || 0;
+      if (!response.ok || !response.body || !total || typeof TransformStream !== "function") {
+        return response;
+      }
+      bar.classList.add("known");
+      let received = 0;
+      let shown = -1;
+      const counter = new TransformStream({
+        transform(chunk, controller) {
+          received += chunk.byteLength;
+          // (A cached size file from an older build could be off: never claim 100% early.)
+          const percent = Math.min(99, Math.floor((received / total) * 100));
+          if (percent !== shown) {
+            shown = percent;
+            fill.style.width = percent + "%";
+            status.textContent = "Loading the game\u2026 " + percent + "%";
+          }
+          controller.enqueue(chunk);
+        },
+        flush() {
+          fill.style.width = "100%";
+          status.textContent = "Starting\u2026";
+        },
+      });
+      // A fresh response from the counted stream, still typed as wasm so it compiles while it
+      // downloads.
+      return new Response(response.body.pipeThrough(counter), {
+        status: response.status,
+        headers: { "Content-Type": "application/wasm" },
+      });
+    }
+
+    // The game is running: fade the loading screen out (the game's own fade-in follows).
+    const started = () => {
+      loading.classList.add("done");
+      canvas.focus();
+    };
+
+    try {
+      await init({ module_or_path: download(new URL("./pkg/birds_and_pigs_bg.wasm", import.meta.url)) });
+      started();
+    } catch (e) {
+      // Bevy's app loop never returns on the web: once set up, it hands control to the browser by
+      // throwing a known "control flow" exception. That means the game started fine.
+      const message = String(e && e.message ? e.message : e);
+      if (message.includes("Using exceptions for control flow")) {
+        started();
+      } else {
+        console.error(e);
+        bar.style.display = "none";
+        status.style.display = "none";
+        document.getElementById("error").style.display = "block";
+      }
+    }
+  </script>
+</body>
+</html>
